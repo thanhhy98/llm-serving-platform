@@ -1,0 +1,8 @@
+{'status': 200, 'ttft': 0.0874061000004076, 'good': True}
+
+--- SLO Results ---
+Total requests: 1
+Good requests: 1
+Good rate: 100.00%
+Goodput: 4.50 requests/s
+Elapsed time: 0.22s

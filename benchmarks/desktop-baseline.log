@@ -1,0 +1,13 @@
+Kubernetes is a container orchestration platform that automates the deployment, scaling, and management of containerized applications.
+
+--- Benchmark results ---
+Output tokens: 24
+Total latency: 177.88 ms
+TTFT: 33.13 ms
+TPOT: 5.97 ms
+Throughput: 167.07 tokens/s
+Load time: 3.03 ms
+Prefill time: 7.98 ms
+Decode time: 143.65 ms
+Cached tokens: 99
+Input tokens: 100
