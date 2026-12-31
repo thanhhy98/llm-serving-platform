@@ -1,0 +1,12 @@
+{'status': 429, 'ttft': None, 'good': False}
+{'status': 429, 'ttft': None, 'good': False}
+{'status': 429, 'ttft': None, 'good': False}
+{'status': 200, 'ttft': 0.15144379999946977, 'good': True}
+{'status': 503, 'ttft': None, 'good': False}
+
+--- SLO Results ---
+Total requests: 5
+Good requests: 1
+Good rate: 20.00%
+Goodput: 3.53 requests/s
+Elapsed time: 0.28s
