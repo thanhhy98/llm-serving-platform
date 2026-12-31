@@ -1,4 +1,4 @@
-"""Index one small UTF-8 text document in the local Qdrant collection."""
+"""Index small UTF-8 text documents in the local Qdrant collection."""
 
 import argparse
 import json
@@ -116,18 +116,26 @@ def ingest(client: httpx.Client, path: Path) -> tuple[int, int]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("document", type=Path, help="Path to a UTF-8 text file")
+    parser.add_argument(
+        "documents", nargs="+", type=Path, metavar="DOCUMENT",
+        help="Path to a UTF-8 text file. Pass paths in processing order.",
+    )
     args = parser.parse_args()
 
-    try:
-        with httpx.Client(timeout=30.0, trust_env=False) as client:
-            count, dimensions = ingest(client, args.document)
-    except httpx.HTTPError as error:
-        parser.exit(1, f"Ingestion failed at {error.request.url}: {error}\n")
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        parser.exit(1, f"Ingestion failed: {error}\n")
+    with httpx.Client(timeout=30.0, trust_env=False) as client:
+        for document in args.documents:
+            try:
+                count, dimensions = ingest(client, document)
+            except httpx.HTTPError as error:
+                parser.exit(1, f"Ingestion failed for {document} at {error.request.url}: {error}\n")
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                parser.exit(1, f"Ingestion failed for {document}: {error}\n")
 
-    print(f"Indexed {count} chunk(s), {dimensions} dimensions each, in {COLLECTION}")
+            print(
+                f"Indexed {count} chunk(s), {dimensions} dimensions each, "
+                f"in {COLLECTION} from {document}",
+                flush=True,
+            )
 
 
 if __name__ == "__main__":

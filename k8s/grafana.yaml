@@ -1,0 +1,138 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+  namespace: llm-serving
+data:
+  datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: llm-prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus:9090
+        isDefault: true
+        editable: false
+        jsonData:
+          timeInterval: 5s
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: llm-serving
+        type: file
+        options:
+          path: /var/lib/grafana/dashboards
+  gateway.json: |
+    {
+      "uid": "llm-gateway",
+      "title": "LLM Gateway",
+      "schemaVersion": 41,
+      "editable": false,
+      "refresh": "10s",
+      "time": {"from": "now-15m", "to": "now"},
+      "panels": [
+        {
+          "id": 1, "type": "timeseries", "title": "Requests per second",
+          "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "llm-prometheus"},
+          "targets": [
+            {"refId": "A", "expr": "sum by (endpoint, status_code) (rate(llm_requests_total{job=\"gateway\"}[$__rate_interval]))", "legendFormat": "{{endpoint}} {{status_code}}"}
+          ]
+        },
+        {
+          "id": 2, "type": "timeseries", "title": "Active requests",
+          "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "llm-prometheus"},
+          "targets": [{"refId": "A", "expr": "llm_active_requests{job=\"gateway\"}", "legendFormat": "Active requests"}]
+        },
+        {
+          "id": 3, "type": "timeseries", "title": "p95 request duration by endpoint",
+          "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "llm-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+          "targets": [
+            {"refId": "A", "expr": "histogram_quantile(0.95, sum by (le, endpoint) (rate(llm_request_duration_seconds_bucket{job=\"gateway\"}[$__rate_interval])))", "legendFormat": "{{endpoint}}"}
+          ]
+        },
+        {
+          "id": 4, "type": "timeseries", "title": "p95 streaming latency",
+          "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "llm-prometheus"},
+          "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+          "targets": [
+            {"refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(llm_ttft_seconds_bucket{job=\"gateway\"}[$__rate_interval])))", "legendFormat": "TTFT"},
+            {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(llm_tpot_seconds_bucket{job=\"gateway\"}[$__rate_interval])))", "legendFormat": "TPOT"}
+          ]
+        },
+        {
+          "id": 5, "type": "timeseries", "title": "Streaming output tokens per second",
+          "gridPos": {"x": 0, "y": 16, "w": 24, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "llm-prometheus"},
+          "targets": [
+            {"refId": "A", "expr": "sum(rate(llm_output_tokens_total{job=\"gateway\"}[$__rate_interval]))", "legendFormat": "Output tokens/s"}
+          ]
+        }
+      ]
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: llm-serving
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana:13.4.1-ubuntu
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+          volumeMounts:
+            - name: provisioning
+              mountPath: /etc/grafana/provisioning
+              readOnly: true
+            - name: dashboard
+              mountPath: /var/lib/grafana/dashboards
+              readOnly: true
+      volumes:
+        - name: provisioning
+          configMap:
+            name: grafana-provisioning
+            items:
+              - key: datasource.yaml
+                path: datasources/prometheus.yaml
+              - key: dashboards.yaml
+                path: dashboards/gateway.yaml
+        - name: dashboard
+          configMap:
+            name: grafana-provisioning
+            items:
+              - key: gateway.json
+                path: gateway.json
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: llm-serving
+spec:
+  selector:
+    app: grafana
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
