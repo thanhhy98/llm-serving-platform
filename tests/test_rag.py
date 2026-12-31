@@ -1,6 +1,8 @@
 import json
 import unittest
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from functools import partial
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -8,7 +10,7 @@ from unittest.mock import patch
 import httpx
 
 import app as gateway
-from ingest import COLLECTION_URL, EMBEDDING_MODEL, ingest
+from ingest import COLLECTION_URL, EMBEDDING_MODEL, ingest, main
 
 
 QUESTION = "What happens when all inference slots are busy?"
@@ -73,6 +75,42 @@ class IngestionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must use"):
             ingest(self.client, self.document)
         self.assertEqual(self.writes, [])
+
+    def test_cli_indexes_each_document_in_order(self):
+        second = self.document.with_name("second.txt")
+        second.write_text(CHUNK_TEXT, encoding="utf-8")
+
+        with (
+            patch("sys.argv", ["ingest.py", str(self.document), str(second)]),
+            patch("ingest.httpx.Client", return_value=nullcontext(self.client)),
+            redirect_stdout(StringIO()) as output,
+        ):
+            main()
+
+        self.assertEqual(
+            [points[0]["payload"]["source"] for points in self.writes],
+            [self.document.name, second.name],
+        )
+        self.assertIn(str(self.document), output.getvalue().splitlines()[0])
+        self.assertIn(str(second), output.getvalue().splitlines()[1])
+
+    def test_cli_stops_at_a_failed_document_and_reports_its_path(self):
+        missing = self.document.with_name("missing.txt")
+        args = ["ingest.py", str(self.document), str(missing), str(self.document)]
+
+        with (
+            patch("sys.argv", args),
+            patch("ingest.httpx.Client", return_value=nullcontext(self.client)),
+            redirect_stdout(StringIO()) as output,
+            redirect_stderr(StringIO()) as errors,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            main()
+
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(len(self.writes), 1)
+        self.assertIn(str(self.document), output.getvalue())
+        self.assertIn(str(missing), errors.getvalue())
 
 
 class AskTests(unittest.IsolatedAsyncioTestCase):
