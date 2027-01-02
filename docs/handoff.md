@@ -1,4 +1,4 @@
-# AI Inference Platform desktop handoff
+ AI Inference Platform desktop handoff
 
 ## Project and working style
 

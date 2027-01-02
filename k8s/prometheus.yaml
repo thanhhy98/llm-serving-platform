@@ -63,6 +63,37 @@ data:
 
           - source_labels: [__meta_kubernetes_namespace]
             target_label: namespace
+
+      - job_name: gateway-knative
+        metrics_path: /metrics
+
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - llm-serving
+
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: gateway-knative
+
+          - source_labels: [__meta_kubernetes_pod_container_port_name]
+            action: keep
+            regex: user-port
+
+          - source_labels: [__meta_kubernetes_pod_phase]
+            action: keep
+            regex: Running
+
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+
+          - source_labels: [__meta_kubernetes_pod_label_serving_knative_dev_revision]
+            target_label: revision
 ---
 apiVersion: apps/v1
 kind: Deployment

@@ -1,0 +1,77 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+
+metadata:
+  name: gateway-knative
+  namespace: llm-serving
+
+  labels:
+    networking.knative.dev/visibility: cluster-local
+
+spec:
+  template:
+    metadata:
+      labels:
+        app: gateway-knative
+
+      annotations:
+        autoscaling.knative.dev/min-scale: "0"
+        autoscaling.knative.dev/max-scale: "3"
+        autoscaling.knative.dev/metric: "concurrency"
+        autoscaling.knative.dev/target: "1"
+
+    spec:
+      containerConcurrency: 2
+      timeoutSeconds: 150
+
+      containers:
+        - name: gateway
+
+          image: dev.local/llm-serving-platform:knative-v1
+          imagePullPolicy: Never
+
+          ports:
+            - containerPort: 8000
+
+          env:
+            - name: OLLAMA_URL
+              value: http://host.docker.internal:11434
+
+            - name: REDIS_URL
+              value: redis://redis:6379/0
+
+            - name: RETRIEVAL_URL
+              value: http://retrieval:8001
+
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8000
+            periodSeconds: 5
+            timeoutSeconds: 3
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+
+            capabilities:
+              drop:
+                - ALL
+
+            seccompProfile:
+              type: RuntimeDefault

@@ -52,22 +52,38 @@ flowchart LR
 See [architecture](docs/architecture.md) and [operational runbook](docs/runbook.md)
 for design decisions, verification and recovery procedures.
 
+## Implementation Roadmap
+
+- [x] [Plan 01 — Distributed AI Platform](docs/plans/plan-01-distributed-platform.md)
+- [x] [Plan 02 — Knative Serving](docs/plans/plan-02-knative-serving.md)
+- [ ] [Plan 03 — KServe](docs/plans/plan-03-kserve.md)
+- [ ] Plan 04 — GPU Infrastructure
+- [ ] Plan 05 — High-Performance LLM Serving
+- [ ] Plan 06 — Cloud AI Infrastructure
+- [ ] Plan 07 — Production Reliability
+
+## Documentation
+
+- [AI Infrastructure Roadmap](docs/roadmap.md)
+- [System Architecture](docs/architecture.md)
+- [Operational Runbook](docs/runbook.md)
+
 ## Current validation
 
 January 2, 2027 — local Windows 11 Docker Desktop environment:
 
-| Check | Observed result |
-| --- | --- |
-| Gateway replicas | 3/3 ready |
-| Platform pods | 10/10 running and ready |
-| Qdrant restore | 2 original points, original IDs and source texts |
-| Storage | 2 PVCs bound, 7 GiB requested in total |
-| Prometheus gateway discovery | 3 targets UP |
-| Historical Prometheus query after restart | Sample retained |
-| Distributed rate limiting | Fourth request rejected across replicas |
-| Distributed trace for POST /ask | 2 instrumented services, 6 spans, ~3.4 s |
-| Tests | 22 passed (15 unit/contract tests + 7 Redis integration tests) |
-| Python dependencies | pip check passed |
+| Check                                     | Observed result                                                |
+| ----------------------------------------- | -------------------------------------------------------------- |
+| Gateway replicas                          | 3/3 ready                                                      |
+| Platform pods                             | 10/10 running and ready                                        |
+| Qdrant restore                            | 2 original points, original IDs and source texts               |
+| Storage                                   | 2 PVCs bound, 7 GiB requested in total                         |
+| Prometheus gateway discovery              | 3 targets UP                                                   |
+| Historical Prometheus query after restart | Sample retained                                                |
+| Distributed rate limiting                 | Fourth request rejected across replicas                        |
+| Distributed trace for POST /ask           | 2 instrumented services, 6 spans, ~3.4 s                       |
+| Tests                                     | 22 passed (15 unit/contract tests + 7 Redis integration tests) |
+| Python dependencies                       | pip check passed                                               |
 
 These are local lab results, not production availability or capacity guarantees.
 
@@ -191,16 +207,16 @@ test. Verify balancing separately from inside the cluster.
 
 ## API and admission policy
 
-| Endpoint | Purpose |
-| --- | --- |
-| GET /health | Gateway process liveness |
-| GET /ready | Ollama reachability and generation model check |
-| POST /generate | JSON prompt to generated text |
-| POST /generate/stream | NDJSON token-fragment stream |
-| POST /ask | Question to grounded answer and retrieved sources |
-| GET /metrics | Prometheus gateway metrics |
-| POST /retrieve | Internal retrieval service: question to source chunks |
-| GET /metrics (retrieval) | Retrieval requests, duration and stage latency |
+| Endpoint                 | Purpose                                               |
+| ------------------------ | ----------------------------------------------------- |
+| GET /health              | Gateway process liveness                              |
+| GET /ready               | Ollama reachability and generation model check        |
+| POST /generate           | JSON prompt to generated text                         |
+| POST /generate/stream    | NDJSON token-fragment stream                          |
+| POST /ask                | Question to grounded answer and retrieved sources     |
+| GET /metrics             | Prometheus gateway metrics                            |
+| POST /retrieve           | Internal retrieval service: question to source chunks |
+| GET /metrics (retrieval) | Retrieval requests, duration and stage latency        |
 
 With Redis configured, the three inference endpoints share a global limit of
 3 admissions per 60 seconds and one concurrent slot. Rate limiting runs before

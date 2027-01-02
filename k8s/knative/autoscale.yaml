@@ -1,0 +1,59 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+
+metadata:
+  name: autoscale
+  namespace: knative-lab
+
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/min-scale: "1"
+        autoscaling.knative.dev/max-scale: "3"
+        autoscaling.knative.dev/metric: "concurrency"
+        autoscaling.knative.dev/target: "1"
+
+    spec:
+      containerConcurrency: 2
+
+      containers:
+        - image: python:3.12-slim
+
+          ports:
+            - containerPort: 8080
+
+          command:
+            - python
+            - -u
+            - -c
+
+          args:
+            - |
+              import os
+              import time
+              import socket
+              from http.server import (
+                  BaseHTTPRequestHandler,
+                  ThreadingHTTPServer,
+              )
+
+              class Handler(BaseHTTPRequestHandler):
+                  def do_GET(self):
+                      time.sleep(2)
+
+                      body = (
+                          f"Pod: {socket.gethostname()}\n"
+                      ).encode()
+
+                      self.send_response(200)
+                      self.send_header(
+                          "Content-Length", str(len(body))
+                      )
+                      self.end_headers()
+                      self.wfile.write(body)
+
+              ThreadingHTTPServer(
+                  ("0.0.0.0", int(os.environ["PORT"])),
+                  Handler,
+              ).serve_forever()
