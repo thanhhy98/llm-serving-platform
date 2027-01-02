@@ -149,17 +149,17 @@ After the runtime and resource names are known, use the matching API request bod
 
 Use enough completed requests for percentile comparisons (target at least 100 per steady-state case if stable). Label low-sample and cold-start observations explicitly. TTFT and TPOT are meaningful for streaming token generation, not a simple classifier; use request latency for Iris.
 
-| Experiment | Samples | Success rate | p50 ms | p95 ms | Requests/s | Notes |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Warm, concurrency 1 | TBD | TBD | TBD | TBD | TBD | |
-| Warm, concurrency 2 | TBD | TBD | TBD | TBD | TBD | |
-| Warm, concurrency 4 | TBD | TBD | TBD | TBD | TBD | |
+| Experiment          | Samples | Success rate | p50 ms | p95 ms | Requests/s | Notes |
+| ------------------- | ------: | -----------: | -----: | -----: | ---------: | ----- |
+| Warm, concurrency 1 |     TBD |          TBD |    TBD |    TBD |        TBD |       |
+| Warm, concurrency 2 |     TBD |          TBD |    TBD |    TBD |        TBD |       |
+| Warm, concurrency 4 |     TBD |          TBD |    TBD |    TBD |        TBD |       |
 
-| Lifecycle event | Measured time | Evidence |
-| --- | --- | --- |
-| Predictor creation to ready | TBD | |
-| First prediction after readiness | TBD | |
-| Predictor recovery | TBD | |
+| Lifecycle event                  | Measured time | Evidence |
+| -------------------------------- | ------------- | -------- |
+| Predictor creation to ready      | TBD           |          |
+| First prediction after readiness | TBD           |          |
+| Predictor recovery               | TBD           |          |
 
 **Pass criteria:** Reproducible predictions, measured behavior, documented failure and successful recovery.
 
@@ -178,13 +178,13 @@ Use enough completed requests for percentile comparisons (target at least 100 pe
 
 ## Checkpoint 7 — Compare deployment modes
 
-| Capability | Standard | Knative |
-| --- | --- | --- |
-| Workload lifecycle | Kubernetes-native deployment resources | Knative Service/revision resources |
-| HTTP request-driven scale from zero | Not assumed; verify selected release and autoscaler | Supported by compatible Knative setup |
-| Traffic and rollout approach | Kubernetes / configured networking mechanisms | Knative revision traffic routing |
-| Initial lab recommendation | CPU model and simple debugging | Optional second experiment |
-| Future GPU LLM serving | Preferred starting point for stable GPU allocation | Evaluate only if a supported use case requires it |
+| Capability                          | Standard                                            | Knative                                           |
+| ----------------------------------- | --------------------------------------------------- | ------------------------------------------------- |
+| Workload lifecycle                  | Kubernetes-native deployment resources              | Knative Service/revision resources                |
+| HTTP request-driven scale from zero | Not assumed; verify selected release and autoscaler | Supported by compatible Knative setup             |
+| Traffic and rollout approach        | Kubernetes / configured networking mechanisms       | Knative revision traffic routing                  |
+| Initial lab recommendation          | CPU model and simple debugging                      | Optional second experiment                        |
+| Future GPU LLM serving              | Preferred starting point for stable GPU allocation  | Evaluate only if a supported use case requires it |
 
 - [ ] Explain mode trade-offs using the earlier Plan 02 cold-start data.
 - [ ] Optionally deploy a second CPU predictor in Knative mode if compatibility and resources permit.
@@ -237,3 +237,55 @@ Consult the documentation for the release selected in Checkpoint 1, rather than 
 - [KServe scikit-learn model serving](https://kserve.github.io/website/docs/model-serving/predictive-inference/frameworks/sklearn)
 
 The versioned v0.16 pages illustrate the mode differences; they are not a recommendation to install that version. Verify the selected release independently.
+
+## Implementation Results
+
+### Environment
+
+- Kubernetes v1.34.1
+- Helm v3.22.2
+- cert-manager v1.22.0
+- KServe v0.21.0
+- Deployment mode: Standard
+- Automatic ingress creation: Disabled
+
+### Model Serving
+
+- Model: Iris SVC classifier
+- Runtime: `kserve/sklearnserver:v0.21.0`
+- Scikit-learn: 1.5.2
+- Joblib: 1.5.3
+- Storage: 1 GiB PersistentVolumeClaim
+- Protocol: KServe V1
+- Model checksum: `6ec3b7b0b99429228de3ddceb6373f0038fa1fbcbcd9019c577a2e09e4d95cdb`
+
+### Verification Results
+
+| Experiment                  | Result                         |
+| --------------------------- | ------------------------------ |
+| KServe controller           | Ready                          |
+| Webhook certificate         | Ready                          |
+| Serving runtimes registered | 14                             |
+| Model artifact integrity    | SHA-256 matched                |
+| Predictor deployment        | Running                        |
+| Single prediction           | `[0]`                          |
+| Batch prediction            | `[0,1,2]`                      |
+| Predictor pod replacement   | Successful                     |
+| Prediction after recovery   | Successful, manually confirmed |
+
+### Key Learnings
+
+- Kubernetes Operators reconcile workloads using declarative custom resources.
+- InferenceService separates model-serving configuration from infrastructure implementation.
+- ServingRuntime defines how a model is loaded and executed.
+- Persistent storage enables model reuse after predictor replacement.
+- KServe Standard mode can operate without Knative-based model serving.
+- Single-replica recovery does not guarantee uninterrupted availability.
+
+### Deferred Work
+
+Extended Iris benchmarking, gateway integration and additional Knative-mode predictor experiments are deferred to prioritize GPU infrastructure and high-performance LLM serving.
+
+### Next Milestone
+
+Plan 04 — GPU Infrastructure and Accelerator Scheduling.
