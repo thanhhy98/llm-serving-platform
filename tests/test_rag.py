@@ -114,23 +114,29 @@ class IngestionTests(unittest.TestCase):
 
 
 class AskTests(unittest.IsolatedAsyncioTestCase):
+
     async def asyncSetUp(self):
         self.calls = []
-        self.query_status = 200
+        self.retrieval_status = 200
+
         self.source = {
-            "id": "test-point",
-            "score": 0.65,
+            "id": "test-document",
+            "score": 0.95,
             "source": "capacity.txt",
             "chunk_index": 0,
             "text": CHUNK_TEXT,
         }
-        self.matches = [{
-            "id": self.source["id"],
-            "score": self.source["score"],
-            "payload": {
-                key: self.source[key] for key in ("source", "chunk_index", "text")
-            },
-        }]
+
+        self.sources = [self.source]
+
+        # Isolate these tests from the real Redis server.
+        self.enterContext(
+            patch.object(gateway, "REDIS_URL", None)
+        )
+
+        self.enterContext(
+            patch.object(gateway.app, "middleware_stack", None)
+        )
 
         self.client = await self.enterAsyncContext(
             httpx.AsyncClient(
@@ -138,67 +144,109 @@ class AskTests(unittest.IsolatedAsyncioTestCase):
                 base_url="http://test",
             )
         )
+
         transport = httpx.MockTransport(self.handle_request)
-        self.enterContext(patch.object(
-            gateway.httpx, "Client", partial(httpx.Client, transport=transport)
-        ))
-        self.enterContext(patch.object(
-            gateway.httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport)
-        ))
-        self.enterContext(patch.object(gateway.app, "middleware_stack", None))
 
-        # Run the mocked retrieval inline so tests do not depend on thread scheduling.
-        async def run_inline(function, *args):
-            return function(*args)
-
-        self.enterContext(patch.object(gateway, "run_in_threadpool", run_inline))
+        self.enterContext(
+            patch.object(
+                gateway.httpx,
+                "AsyncClient",
+                partial(httpx.AsyncClient, transport=transport)
+            )
+        )
 
     def handle_request(self, request):
         path = request.url.path
         self.calls.append(path)
-        body = json.loads(request.content)
-        if path == "/api/embed":
-            self.assertEqual(body["model"], EMBEDDING_MODEL)
-            self.assertEqual(body["input"], [QUESTION])
-            return httpx.Response(200, json={"embeddings": [VECTOR]})
 
-        if path == f"{COLLECTION_PATH}/points/query":
-            self.assertEqual(body["query"], VECTOR)
-            self.assertTrue(body["with_payload"])
-            return httpx.Response(self.query_status, json={"result": {"points": self.matches}})
+        body = json.loads(request.content)
+
+        if path == "/retrieve":
+            self.assertEqual(body["question"], QUESTION)
+
+            if self.retrieval_status != 200:
+                return httpx.Response(
+                    self.retrieval_status,
+                    json={"detail": "Retrieval unavailable"}
+                )
+
+            return httpx.Response(
+                200,
+                json={"sources": self.sources}
+            )
 
         if path == "/api/generate":
             self.assertIn(QUESTION, body["prompt"])
             self.assertIn(CHUNK_TEXT, body["prompt"])
-            return httpx.Response(200, json={
-                "response": CHUNK_TEXT, "eval_count": 12, "total_duration": 1_000_000,
-            })
+
+            return httpx.Response(
+                200,
+                json={
+                    "response": CHUNK_TEXT,
+                    "eval_count": 12,
+                    "total_duration": 1_000_000,
+                }
+            )
 
         self.fail(f"Unexpected request {path}")
 
     async def test_ask_returns_the_answer_and_its_source(self):
-        response = await self.client.post("/ask", json={"question": QUESTION})
+        response = await self.client.post(
+            "/ask",
+            json={"question": QUESTION}
+        )
+
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"answer": CHUNK_TEXT, "sources": [self.source]})
+
         self.assertEqual(
-            self.calls, ["/api/embed", f"{COLLECTION_PATH}/points/query", "/api/generate"]
+            response.json(),
+            {
+                "answer": CHUNK_TEXT,
+                "sources": [self.source]
+            }
+        )
+
+        self.assertEqual(
+            self.calls,
+            ["/retrieve", "/api/generate"]
         )
 
     async def test_ask_skips_generation_when_there_are_no_matches(self):
-        self.matches = []
-        response = await self.client.post("/ask", json={"question": QUESTION})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"answer": gateway.NO_CONTEXT_ANSWER, "sources": []})
-        self.assertNotIn("/api/generate", self.calls)
+        self.sources = []
 
-    async def test_ask_reports_a_missing_collection(self):
-        self.query_status = 404
-        response = await self.client.post("/ask", json={"question": QUESTION})
+        response = await self.client.post(
+            "/ask",
+            json={"question": QUESTION}
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(
+            response.json(),
+            {
+                "answer": gateway.NO_CONTEXT_ANSWER,
+                "sources": []
+            }
+        )
+
+        self.assertEqual(self.calls, ["/retrieve"])
+
+    async def test_ask_reports_retrieval_unavailable(self):
+        self.retrieval_status = 503
+
+        response = await self.client.post(
+            "/ask",
+            json={"question": QUESTION}
+        )
+
         self.assertEqual(response.status_code, 503)
-        self.assertIn("Run ingestion", response.json()["detail"])
-        self.assertNotIn("/api/generate", self.calls)
+        self.assertEqual(self.calls, ["/retrieve"])
 
     async def test_ask_rejects_a_blank_question_before_calling_upstreams(self):
-        response = await self.client.post("/ask", json={"question": "   "})
+        response = await self.client.post(
+            "/ask",
+            json={"question": "   "}
+        )
+
         self.assertEqual(response.status_code, 422)
         self.assertEqual(self.calls, [])

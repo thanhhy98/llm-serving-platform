@@ -8,7 +8,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
-COPY app.py ingest.py ./
+COPY app.py ingest.py tracing.py ./
 
 USER 10001:10001
 EXPOSE 8000

@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: retrieval
+  namespace: llm-serving
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: retrieval
+  template:
+    metadata:
+      labels:
+        app: retrieval
+    spec:
+      containers:
+        - name: retrieval
+          image: llm-retrieval:tracing-v1
+          imagePullPolicy: Never
+
+          env:
+            - name: OLLAMA_URL
+              value: http://host.docker.internal:11434
+
+            - name: QDRANT_URL
+              value: http://qdrant:6333
+
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+          ports:
+            - name: http
+              containerPort: 8001
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: retrieval
+  namespace: llm-serving
+spec:
+  type: ClusterIP
+  selector:
+    app: retrieval
+  ports:
+    - name: http
+      port: 8001
+      targetPort: http

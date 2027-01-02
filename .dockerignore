@@ -3,3 +3,5 @@
 !requirements.txt
 !app.py
 !ingest.py
+!retrieval.py
+!tracing.py

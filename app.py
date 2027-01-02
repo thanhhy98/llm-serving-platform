@@ -1,16 +1,21 @@
 import httpx
-
+import os
+from contextlib import asynccontextmanager
+from uuid import uuid4
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 import asyncio
+import logging
 from fastapi.responses import JSONResponse
 import time
 import json
 from fastapi.responses import Response
 import math
 from collections import deque
+from tracing import setup_tracing
 from prometheus_client import (
     Counter,
     Gauge,
@@ -19,7 +24,12 @@ from prometheus_client import (
     CONTENT_TYPE_LATEST,
 )
 
-from ingest import COLLECTION_URL, OLLAMA_URL, embed_chunks
+from ingest import  OLLAMA_URL
+
+RETRIEVAL_URL = os.getenv(
+    "RETRIEVAL_URL",
+    "http://127.0.0.1:8001"
+).rstrip("/")
 
 REQUESTS = Counter(
     "llm_requests_total",
@@ -56,11 +66,33 @@ OUTPUT_TOKENS = Counter(
     "Total generated tokens from completed streams"
 )
 
-app = FastAPI()
+REDIS_URL = os.getenv("REDIS_URL")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    client = None
+
+    if REDIS_URL:
+        client = Redis.from_url(
+            REDIS_URL,
+            socket_connect_timeout=2,
+            socket_timeout=2,
+        )
+
+    app.state.redis_client = client
+
+    try:
+        yield
+    finally:
+        if client is not None:
+            await client.aclose()
+
+
+app = FastAPI(lifespan=lifespan)
 
 MODEL = "qwen2.5:1.5b"
 INFERENCE_PATHS = {"/generate", "/generate/stream", "/ask"}
-RETRIEVAL_LIMIT = 3
 NO_CONTEXT_ANSWER = "I don't know based on the indexed documents."
 
 
@@ -81,6 +113,25 @@ class RateLimitMiddleware:
         self.requests = deque()
         self.limit = 3
         self.window = 60
+        self.key = "llm:rate_limit:global"
+
+    def admit_local(self):
+        now = time.monotonic()
+
+        while (
+            self.requests
+            and now - self.requests[0] >= self.window
+        ):
+            self.requests.popleft()
+
+        if len(self.requests) >= self.limit:
+            retry_after = math.ceil(
+                self.window - (now - self.requests[0])
+            )
+            return False, retry_after
+
+        self.requests.append(now)
+        return True, 0
 
     async def __call__(self, scope, receive, send):
 
@@ -91,33 +142,56 @@ class RateLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        now = time.monotonic()
-
-        while (
-            self.requests
-            and now - self.requests[0] >= self.window
-        ):
-            self.requests.popleft()
-
-        if len(self.requests) >= self.limit:
-
-            retry_after = math.ceil(
-                self.window - (now - self.requests[0])
+        if REDIS_URL:
+            client = getattr(
+                scope["app"].state,
+                "redis_client",
+                None
             )
 
+            try:
+                if client is None:
+                    raise RedisError("Redis client not initialized")
+
+                allowed, retry_after = await client.eval(
+                    RATE_LIMIT_SCRIPT,
+                    1,
+                    self.key,
+                    self.limit,
+                    self.window * 1000,
+                    uuid4().hex
+                )
+
+            except RedisError:
+                response = JSONResponse(
+                    status_code=503,
+                    content={
+                        "detail": "Rate limiter unavailable"
+                    },
+                    headers={"Retry-After": "2"}
+                )
+
+                await response(scope, receive, send)
+                return
+
+        else:
+            allowed, retry_after = self.admit_local()
+
+        if not allowed:
             response = JSONResponse(
                 status_code=429,
-                content={"detail": "Rate limit exceeded"},
-                headers={"Retry-After": str(retry_after)}
+                content={
+                    "detail": "Rate limit exceeded"
+                },
+                headers={
+                    "Retry-After": str(retry_after)
+                }
             )
 
             await response(scope, receive, send)
             return
 
-        self.requests.append(now)
-
         await self.app(scope, receive, send)
-
 class MetricsMiddleware:
 
     def __init__(self, app):
@@ -166,6 +240,17 @@ class ConcurrencyLimitMiddleware:
     def __init__(self, app):
         self.app = app
         self.semaphore = asyncio.Semaphore(1)
+        self.lock_key = "llm:concurrency:global"
+        self.lease_seconds = 180
+
+    async def reject(self, scope, receive, send, detail):
+        response = JSONResponse(
+            status_code=503,
+            content={"detail": detail},
+            headers={"Retry-After": "2"}
+        )
+
+        await response(scope, receive, send)
 
     async def __call__(self, scope, receive, send):
 
@@ -176,24 +261,67 @@ class ConcurrencyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if self.semaphore.locked():
-            response = JSONResponse(
-                status_code=503,
-                content={
-                    "detail": "Inference server is busy"
-                },
-                headers={"Retry-After": "2"}
-            )
+        if not REDIS_URL:
+            if self.semaphore.locked():
+                await self.reject(
+                    scope, receive, send,
+                    "Inference server is busy"
+                )
+                return
 
-            await response(scope, receive, send)
+            async with self.semaphore:
+                await self.app(scope, receive, send)
+
             return
 
-        await self.semaphore.acquire()
+        client = getattr(
+            scope["app"].state,
+            "redis_client",
+            None
+        )
+
+        owner = uuid4().hex
+
+        try:
+            if client is None:
+                raise RedisError("Redis not initialized")
+
+            acquired = await client.set(
+                self.lock_key,
+                owner,
+                nx=True,
+                ex=self.lease_seconds
+            )
+
+        except RedisError:
+            await self.reject(
+                scope, receive, send,
+                "Concurrency limiter unavailable"
+            )
+            return
+
+        if not acquired:
+            await self.reject(
+                scope, receive, send,
+                "Inference server is busy"
+            )
+            return
 
         try:
             await self.app(scope, receive, send)
+
         finally:
-            self.semaphore.release()
+            try:
+                await client.eval(
+                    RELEASE_LOCK_SCRIPT,
+                    1,
+                    self.lock_key,
+                    owner
+                )
+            except RedisError:
+                logging.exception(
+                    "Failed to release inference lock"
+                )
 
 @app.get("/health")
 def health():
@@ -249,46 +377,54 @@ async def generate(body: GenerateRequest):
     return await generate_text(body.prompt)
 
 
-def retrieve_sources(question: str) -> list[dict]:
-    upstream = "Ollama embeddings"
+async def retrieve_sources(question: str) -> list[dict]:
     try:
-        with httpx.Client(timeout=30.0, trust_env=False) as client:
-            [vector] = embed_chunks(client, [question])
-            upstream = "Qdrant"
-            response = client.post(
-                f"{COLLECTION_URL}/points/query",
-                timeout=5.0,
-                json={
-                    "query": vector,
-                    "limit": RETRIEVAL_LIMIT,
-                    "with_payload": True,
-                },
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(40.0, connect=2.0),
+            trust_env=False
+        ) as client:
+
+            response = await client.post(
+                f"{RETRIEVAL_URL}/retrieve",
+                json={"question": question}
             )
-            if response.status_code == 404:
-                raise HTTPException(503, "Run ingestion to create the Qdrant collection")
-            matches = response.raise_for_status().json()["result"]["points"]
-            return [
-                {
-                    "id": match["id"],
-                    "score": match["score"],
-                    "source": match["payload"]["source"],
-                    "chunk_index": match["payload"]["chunk_index"],
-                    "text": match["payload"]["text"],
-                }
-                for match in matches
-            ]
+
+            response.raise_for_status()
+            sources = response.json()["sources"]
+
+            if not isinstance(sources, list):
+                raise ValueError("Invalid sources")
+
+            return sources
+
     except httpx.TimeoutException:
-        raise HTTPException(504, f"{upstream} timed out")
+        raise HTTPException(
+            504, "Retrieval service timed out"
+        )
+
+    except httpx.HTTPStatusError as error:
+        status = error.response.status_code
+
+        raise HTTPException(
+            status if status in (502, 503, 504) else 502,
+            "Retrieval service returned an error"
+        )
+
     except httpx.HTTPError:
-        raise HTTPException(502, f"{upstream} request failed")
+        raise HTTPException(
+            502, "Retrieval service unavailable"
+        )
+
     except (ValueError, KeyError, TypeError):
-        raise HTTPException(502, f"{upstream} returned an invalid response")
+        raise HTTPException(
+            502, "Retrieval service returned an invalid response"
+        )
 
 
 @app.post("/ask")
 async def ask(body: AskRequest):
     # The ingestion client is synchronous, so retrieval runs off the event loop.
-    sources = await run_in_threadpool(retrieve_sources, body.question)
+    sources = await retrieve_sources(body.question)
     if not sources:
         return {"answer": NO_CONTEXT_ANSWER, "sources": []}
 
@@ -424,8 +560,53 @@ def metrics():
         content=generate_latest(),
         headers={"Content-Type": CONTENT_TYPE_LATEST}
     )
+RELEASE_LOCK_SCRIPT = """
+local owner = redis.call("GET", KEYS[1])
+
+if owner ~= ARGV[1] then
+    return 0
+end
+
+return redis.call("DEL", KEYS[1])
+"""
 
 app.add_middleware(ConcurrencyLimitMiddleware)
+
+RATE_LIMIT_SCRIPT = """
+local key = KEYS[1]
+local limit = tonumber(ARGV[1])
+local window_ms = tonumber(ARGV[2])
+local request_id = ARGV[3]
+
+local clock = redis.call("TIME")
+local now = tonumber(clock[1]) * 1000
+          + math.floor(tonumber(clock[2]) / 1000)
+
+redis.call(
+    "ZREMRANGEBYSCORE",
+    key,
+    "-inf",
+    now - window_ms
+)
+
+if redis.call("ZCARD", key) >= limit then
+    local oldest = redis.call(
+        "ZRANGE", key, 0, 0, "WITHSCORES"
+    )
+
+    local remaining = tonumber(oldest[2])
+                      + window_ms - now
+
+    return {0, math.max(1, math.ceil(remaining / 1000))}
+end
+
+redis.call("ZADD", key, now, request_id)
+redis.call("PEXPIRE", key, window_ms)
+
+return {1, 0}
+"""
 app.add_middleware(RateLimitMiddleware)
 
 app.add_middleware(MetricsMiddleware)
+
+setup_tracing(app, "gateway")
